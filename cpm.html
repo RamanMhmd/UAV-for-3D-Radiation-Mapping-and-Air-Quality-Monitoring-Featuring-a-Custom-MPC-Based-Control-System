@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Radiation & Environment HUD</title>
+    
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium/Cesium.js"></script>
+    <link href="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+    
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #000; }
+        #cesiumContainer { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; }
+        
+        #track-btn {
+            position: absolute; top: 20px; left: 20px; z-index: 1000;
+            background: rgba(15, 15, 15, 0.85); color: #fff;
+            border: 2px solid #00E676; border-radius: 8px;
+            padding: 10px 20px; font-size: 14px; cursor: pointer;
+            backdrop-filter: blur(5px); font-weight: bold;
+        }
+        #track-btn:hover { background: rgba(50, 50, 50, 0.9); }
+
+        #bottom-hud {
+            position: absolute; bottom: 20px; left: 20px; right: 20px;
+            display: flex; justify-content: center; align-items: flex-end; gap: 20px;
+            pointer-events: none; 
+        }
+        .gauge-box {
+            background: rgba(15, 15, 15, 0.85); border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 15px; padding: 10px 20px; text-align: center;
+            backdrop-filter: blur(8px); pointer-events: auto;
+            display: flex; flex-direction: column; align-items: center;
+        }
+        .gauge-box h3 { margin: 0 0 5px 0; color: #fff; font-size: 14px; }
+        .gauge-svg { width: 120px; height: 120px; }
+        .gauge-bg { fill: none; stroke: #333; stroke-width: 10; }
+        .gauge-progress { fill: none; stroke-width: 10; stroke-linecap: round; transition: stroke-dashoffset 0.5s ease, stroke 0.5s ease; }
+        .needle { fill: #fff; transition: transform 0.5s cubic-bezier(0.4, 2.08, 0.55, 0.44); transform-origin: 50px 50px; }
+        .gauge-text { position: absolute; top: 60%; left: 50%; transform: translate(-50%, -50%); color: #fff; font-size: 20px; font-weight: bold; }
+        .gauge-unit { font-size: 11px; color: #aaa; display: block; margin-top: -2px; }
+        .gauge-wrapper { position: relative; width: 120px; height: 120px; }
+
+        #data-panel {
+            background: rgba(15, 15, 15, 0.85); border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 15px; padding: 15px 20px; color: #fff; pointer-events: auto;
+            display: grid; grid-template-columns: 1fr 1fr; gap: 10px 30px; font-size: 14px;
+        }
+        .data-item { display: flex; justify-content: space-between; border-bottom: 1px solid #444; padding-bottom: 3px; width: 170px; }
+        .data-item span { color: #00E676; font-weight: bold; direction: ltr; margin-left: 5px; }
+    </style>
+</head>
+<body>
+    <div id="cesiumContainer"></div>
+    <button id="track-btn">📡 تتبع الدرون: مفعل</button>
+
+    <div id="bottom-hud">
+        <div class="gauge-box">
+            <h3>☢️ الإشعاع الممتص</h3>
+            <div class="gauge-wrapper">
+                <svg class="gauge-svg" viewBox="0 0 100 100">
+                    <circle class="gauge-bg" cx="50" cy="50" r="40" stroke-dasharray="188.4 251.2" transform="rotate(135 50 50)"></circle>
+                    <circle id="rad-gauge-arc" class="gauge-progress" cx="50" cy="50" r="40" stroke-dasharray="188.4 251.2" stroke-dashoffset="188.4" stroke="#00E676" transform="rotate(135 50 50)"></circle>
+                    <polygon id="rad-needle" class="needle" points="50,15 46,50 54,50" transform="rotate(-135 50 50)" />
+                </svg>
+                <div class="gauge-text"><span id="val-usv">0.00</span><span class="gauge-unit">uSv/h</span></div>
+            </div>
+        </div>
+        <div class="gauge-box">
+            <h3>🌬️ تلوث الهواء</h3>
+            <div class="gauge-wrapper">
+                <svg class="gauge-svg" viewBox="0 0 100 100">
+                    <circle class="gauge-bg" cx="50" cy="50" r="40" stroke-dasharray="188.4 251.2" transform="rotate(135 50 50)"></circle>
+                    <circle id="pol-gauge-arc" class="gauge-progress" cx="50" cy="50" r="40" stroke-dasharray="188.4 251.2" stroke-dashoffset="188.4" stroke="#00E676" transform="rotate(135 50 50)"></circle>
+                    <polygon id="pol-needle" class="needle" points="50,15 46,50 54,50" transform="rotate(-135 50 50)" />
+                </svg>
+                <div class="gauge-text"><span id="val-pol">0</span><span class="gauge-unit">%</span></div>
+            </div>
+        </div>
+        <div id="data-panel">
+            <div class="data-item">السرعة: <span id="val-speed">0</span> km/h</div>
+            <div class="data-item">الـ CPM: <span id="val-cpm">0</span></div>
+            <div class="data-item">الحرارة: <span id="val-temp">0</span> °C</div>
+            <div class="data-item">الرطوبة: <span id="val-hum">0</span> %</div>
+            <div class="data-item">الضغط: <span id="val-press">0</span> hPa</div>
+            <div class="data-item">حالة الاتصال: <span id="val-status" style="color:#FF5252;">غير متصل</span></div>
+        </div>
+    </div>
+
+    <script>
+        const viewer = new Cesium.Viewer('cesiumContainer', {
+            baseLayer: new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({
+                url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', credit: '© OpenStreetMap'
+            })),
+            terrainProvider: new Cesium.EllipsoidTerrainProvider(), 
+            animation: false, timeline: false, navigationHelpButton: false, baseLayerPicker: false
+        });
+        viewer.scene.globe.baseColor = Cesium.Color.BLACK;
+
+        // 🚁 أيقونة الدرون
+        const droneIconBase64 = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iIzAwRTVGRiIgZD0iTTEyIDJMNC41IDIwLjI5bC43MS43MUwxMiAxOGw2Ljc5IDMgLjcxLS43MXoiLz48L3N2Zz4=";
+
+        let droneEntity = null;
+        let flightPathEntity = null;
+        let flightPathPositions = []; 
+        
+        const rawPoints = [];
+        let voxelPrimitives = null;
+        let isTracking = true;
+        
+        let prevLat = 0, prevLng = 0; // متغيرات لتخزين الموقع السابق لحساب الاتجاه
+
+        document.getElementById('track-btn').addEventListener('click', () => {
+            isTracking = !isTracking;
+            const btn = document.getElementById('track-btn');
+            if (isTracking) {
+                if (droneEntity) viewer.trackedEntity = droneEntity;
+                btn.innerText = "📡 تتبع الدرون: مفعل";
+                btn.style.borderColor = "#00E676";
+            } else {
+                viewer.trackedEntity = undefined;
+                btn.innerText = "📡 تتبع الدرون: معطل";
+                btn.style.borderColor = "#FF5252";
+            }
+        });
+
+        const ws = new WebSocket('ws://localhost:8080');
+        ws.onopen = () => {
+            document.getElementById('val-status').innerText = "متصل ✅";
+            document.getElementById('val-status').style.color = "#00E676";
+        };
+        ws.onclose = () => {
+            document.getElementById('val-status').innerText = "غير متصل ❌";
+            document.getElementById('val-status').style.color = "#FF5252";
+        };
+
+        ws.onmessage = (event) => {
+            const packet = JSON.parse(event.data);
+            if (packet.type === 'history') {
+                packet.data.forEach(p => processIncomingData(p, false));
+                recalculateGrid();
+            } else if (packet.type === 'new_point') {
+                processIncomingData(packet.data, true);
+            }
+        };
+
+        let updateTimer = null;
+
+        function processIncomingData(data, isLive) {
+            document.getElementById('val-speed').innerText = (data.spd || 0).toFixed(1);
+            document.getElementById('val-cpm').innerText = data.cpm || 0;
+            document.getElementById('val-temp').innerText = (data.temp || 0).toFixed(1);
+            document.getElementById('val-hum').innerText = (data.hum || 0).toFixed(1);
+            document.getElementById('val-press').innerText = (data.pres || 0).toFixed(1);
+
+            updateGauge('rad', data.usv || 0, 5.0);
+            updateGauge('pol', data.pol || 0, 100.0);
+
+            if (data.lat !== 0 && data.lng !== 0) {
+                rawPoints.push({ lat: data.lat, lng: data.lng, alt: data.alt || 0, cpm: data.cpm || 0 });
+                
+                // 🧮 حساب الاتجاه (Bearing) بناءً على النقطة السابقة والحالية
+                let heading = 0;
+                if (prevLat !== 0 && prevLng !== 0) {
+                    heading = calculateBearing(prevLat, prevLng, data.lat, data.lng);
+                }
+
+                updateDroneMarker(data.lat, data.lng, data.alt, heading);
+                
+                // تحديث النقطة السابقة
+                prevLat = data.lat; 
+                prevLng = data.lng;
+            }
+
+            if (isLive && !updateTimer) {
+                updateTimer = setTimeout(() => { recalculateGrid(); updateTimer = null; }, 3000);
+            }
+        }
+
+        function updateGauge(prefix, value, max) {
+            let percent = Math.min(value / max, 1.0);
+            const arcLength = 188.4;
+            document.getElementById(prefix + '-gauge-arc').style.strokeDashoffset = arcLength - (percent * arcLength);
+            let color = percent > 0.85 ? "#FF5252" : (percent > 0.6 ? "#FF9800" : (percent > 0.3 ? "#FFEB3B" : "#00E676"));
+            document.getElementById(prefix + '-gauge-arc').style.stroke = color;
+            document.getElementById(prefix + '-needle').setAttribute('transform', `rotate(${-135 + (percent * 270)} 50 50)`);
+            if (prefix === 'rad') document.getElementById('val-usv').innerText = value.toFixed(2);
+            if (prefix === 'pol') document.getElementById('val-pol').innerText = value.toFixed(0);
+        }
+
+        // 📐 المعادلة الرياضية لحساب زاوية الاتجاه (Bearing)
+        function calculateBearing(lat1, lon1, lat2, lon2) {
+            const rad = Math.PI / 180;
+            const y = Math.sin((lon2 - lon1) * rad) * Math.cos(lat2 * rad);
+            const x = Math.cos(lat1 * rad) * Math.sin(lat2 * rad) -
+                      Math.sin(lat1 * rad) * Math.cos(lat2 * rad) * Math.cos((lon2 - lon1) * rad);
+            const brng = Math.atan2(y, x);
+            return (brng * 180 / Math.PI + 360) % 360; // تحويل النتيجة إلى درجات (0-360)
+        }
+
+        function updateDroneMarker(lat, lng, alt, heading) {
+            const position = Cesium.Cartesian3.fromDegrees(lng, lat, alt);
+            
+            // Cesium يستخدم الراديان للدوران، و 0 يعني الشرق، لذلك نطرح الزاوية من 90
+            const rotation = Cesium.Math.toRadians(90 - heading);
+
+            if (!droneEntity) {
+                droneEntity = viewer.entities.add({
+                    position: position,
+                    billboard: {
+                        image: droneIconBase64,
+                        width: 32,
+                        height: 32,
+                        rotation: rotation,
+                        alignedAxis: Cesium.Cartesian3.ZERO
+                    },
+                    label: {
+                        text: 'Drone',
+                        font: '14px sans-serif',
+                        pixelOffset: new Cesium.Cartesian2(0, -25),
+                        fillColor: Cesium.Color.WHITE
+                    }
+                });
+
+                flightPathPositions.push(position);
+                flightPathEntity = viewer.entities.add({
+                    polyline: {
+                        positions: flightPathPositions,
+                        width: 4,
+                        material: new Cesium.PolylineGlowMaterialProperty({ glowPower: 0.3, color: Cesium.Color.CYAN })
+                    }
+                });
+
+                viewer.camera.flyTo({ destination: Cesium.Cartesian3.fromDegrees(lng, lat, alt + 150), duration: 3.0 });
+                if (isTracking) viewer.trackedEntity = droneEntity;
+            } else {
+                droneEntity.position = position;
+                droneEntity.billboard.rotation = rotation; // تحديث دوران السهم
+                flightPathPositions.push(position);
+                flightPathEntity.polyline.positions = flightPathPositions;
+            }
+        }
+
+        // نفس دوال IDW و recalculateGrid من الكود السابق (بدون تغيير)
+        function calculateIDW(targetLat, targetLng, targetAlt) {
+            if (rawPoints.length === 0) return 0;
+            let num = 0, den = 0;
+            const targetCart = Cesium.Cartesian3.fromDegrees(targetLng, targetLat, targetAlt);
+            for (let p of rawPoints) {
+                const pCart = Cesium.Cartesian3.fromDegrees(p.lng, p.lat, p.alt);
+                const dist = Cesium.Cartesian3.distance(targetCart, pCart);
+                if (dist < 0.5) return p.cpm;
+                const weight = 1.0 / Math.pow(dist, 2);
+                num += weight * p.cpm; den += weight;
+            }
+            return den === 0 ? 0 : (num / den);
+        }
+
+        function recalculateGrid() {
+            if (rawPoints.length < 3 || !viewer) return;
+            if (voxelPrimitives) viewer.scene.primitives.remove(voxelPrimitives);
+            voxelPrimitives = new Cesium.PointPrimitiveCollection();
+            viewer.scene.primitives.add(voxelPrimitives);
+
+            let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, minAlt = 99999, maxAlt = -99999;
+            rawPoints.forEach(p => {
+                minLat = Math.min(minLat, p.lat); maxLat = Math.max(maxLat, p.lat);
+                minLng = Math.min(minLng, p.lng); maxLng = Math.max(maxLng, p.lng);
+                minAlt = Math.min(minAlt, p.alt); maxAlt = Math.max(maxAlt, p.alt);
+            });
+
+            const pad = 0.0002;
+            minLat -= pad; maxLat += pad; minLng -= pad; maxLng += pad;
+            minAlt -= 10; maxAlt += 10;
+
+            const origin = Cesium.Cartesian3.fromDegrees(minLng, minLat, minAlt);
+            const enu = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
+            const dx = Cesium.Cartesian3.distance(Cesium.Cartesian3.fromDegrees(minLng, minLat, minAlt), Cesium.Cartesian3.fromDegrees(maxLng, minLat, minAlt));
+            const dy = Cesium.Cartesian3.distance(Cesium.Cartesian3.fromDegrees(minLng, minLat, minAlt), Cesium.Cartesian3.fromDegrees(minLng, maxLat, minAlt));
+            const dz = maxAlt - minAlt;
+
+            let count = 0;
+            for (let x = 0; x < dx && count < 5000; x += 5) {
+                for (let y = 0; y < dy && count < 5000; y += 5) {
+                    for (let z = 0; z < dz && count < 5000; z += 5) {
+                        const local = new Cesium.Cartesian3(x, y, z);
+                        const world = Cesium.Matrix4.multiplyByPoint(enu, local, new Cesium.Cartesian3());
+                        const carto = Cesium.Cartographic.fromCartesian(world);
+                        const cpm = calculateIDW(Cesium.Math.toDegrees(carto.latitude), Cesium.Math.toDegrees(carto.longitude), carto.height);
+                        let color = Cesium.Color.LIME.withAlpha(0.6);
+                        if (cpm > 50) color = Cesium.Color.YELLOW.withAlpha(0.7);
+                        if (cpm > 100) color = Cesium.Color.RED.withAlpha(0.8);
+                        voxelPrimitives.add({ position: world, color: color, pixelSize: 8 });
+                        count++;
+                    }
+                }
+            }
+        }
+    </script>
+</body>
+</html>
